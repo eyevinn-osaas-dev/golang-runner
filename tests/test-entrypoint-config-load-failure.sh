@@ -227,6 +227,17 @@ for df in Dockerfile*; do
   grep -q 'npm install --global.*"@osaas/cli@${OSAAS_CLI_VERSION}"' "$df" && pass "$df installs the CLI from OSAAS_CLI_VERSION" || fail "$df does not install the CLI from OSAAS_CLI_VERSION"
 done
 
+# 9d. the install RUN removes the npm cache in the same layer (a cached tarball
+# under /root/.npm/_cacache fails the maker secret scan and the image is not published)
+for df in Dockerfile*; do
+  install_run=$(sed -e ':a' -e '/\\$/N; s/\\\n//; ta' "$df" | grep '^RUN .*npm install --global')
+  if echo "$install_run" | grep -q 'npm cache clean --force' && echo "$install_run" | grep -q 'rm -rf /root/\.npm'; then
+    pass "$df install RUN removes the npm cache"
+  else
+    fail "$df install RUN must run 'npm cache clean --force && rm -rf /root/.npm' in the same layer"
+  fi
+done
+
 # 10. entrypoint documents the set -e / command substitution trap
 if grep -q 'set -e' "$ENTRYPOINT" && echo "$block" | grep -q 'x=\$(cmd)'; then
   pass "block documents the set -e / x=\$(cmd) pitfall"
