@@ -6,11 +6,11 @@
 # "END runner-refresh") together with the config-load block that consumes it.
 #
 # Both real blocks are extracted and run under `set -e` with stub `curl`,
-# `npx`, `timeout`, `sleep` (and, for the 127 case, `jq`). Contract (Stage 1,
+# `osc`, `timeout`, `sleep` (and, for the 127 case, `jq`). Contract (Stage 1,
 # python-runner#39 / golang-runner#32):
 #   - the exchange POSTs {"token": "<orig>"} as the body, no Authorization
 #     header, and the token never appears in curl's argv
-#   - on 200 with a non-empty .token, config-to-env (npx) runs with the FRESH
+#   - on 200 with a non-empty .token, config-to-env (osc) runs with the FRESH
 #     token, while the shell/app keeps the ORIGINAL OSC_ACCESS_TOKEN and gains
 #     OSC_REFRESH_TOKEN
 #   - every failure (401, 5xx, timeout, empty/unparsable body, jq exiting 127)
@@ -35,7 +35,9 @@ SB=$(mktemp -d)
 export SB
 mkdir -p "$SB/bin" "$SB/nojq"
 printf '%s\n' "$refresh_block" > "$SB/refresh.sh"
-printf '%s\n' "$config_block" > "$SB/config.sh"
+# The entrypoint calls the CLI by absolute path; point it at the stub.
+printf '%s\n' "$config_block" | sed "s#/usr/local/bin/osc#$SB/bin/osc#g" > "$SB/config.sh"
+grep -q "$SB/bin/osc" "$SB/config.sh" || { echo "FAIL: CLI call not found in config block"; exit 1; }
 
 # curl stub: n-th call reads curl<n>.out (body) and curl<n>.code (HTTP code,
 # empty/absent = connection failure, exit 28). Records argv and the body file.
@@ -55,12 +57,12 @@ if [ -s "$SB/curl$n.code" ]; then
 fi
 exit 28
 EOF
-# npx stub: records the OSC_ACCESS_TOKEN it sees in its environment
-cat > "$SB/bin/npx" <<'EOF'
+# osc stub: records the OSC_ACCESS_TOKEN it sees in its environment
+cat > "$SB/bin/osc" <<'EOF'
 #!/bin/bash
-echo "npx_token=${OSC_ACCESS_TOKEN:-}" >> "$SB/npxenv"
-echo "$*" >> "$SB/npxargs"
-[ -f "$SB/npx.out" ] && cat "$SB/npx.out"
+echo "cli_token=${OSC_ACCESS_TOKEN:-}" >> "$SB/clienv"
+echo "$*" >> "$SB/cliargs"
+[ -f "$SB/cli.out" ] && cat "$SB/cli.out"
 exit 0
 EOF
 cat > "$SB/bin/timeout" <<'EOF'
@@ -102,7 +104,7 @@ echo "SHELL_REFRESH=${OSC_REFRESH_TOKEN-unset}"
 echo "FRESH_EXPORTED=$(env | grep -c '^config_access_token=' || true)"
 EOF
 
-reset() { rm -f "$SB"/curl* "$SB/ccount" "$SB/sleeps" "$SB/npxenv" "$SB/npxargs" "$SB/npx.out"; echo 'export FOO=bar' > "$SB/npx.out"; }
+reset() { rm -f "$SB"/curl* "$SB/ccount" "$SB/sleeps" "$SB/clienv" "$SB/cliargs" "$SB/cli.out"; echo 'export FOO=bar' > "$SB/cli.out"; }
 run() {
   OUT=$(CONFIG_SVC="${CONFIG_SVC-mystore}" OSC_ACCESS_TOKEN="${OSC_ACCESS_TOKEN-orig.runner.tok}" \
     OSC_ENV="${OSC_ENV-dev}" STUB_JQ_127="${STUB_JQ_127:-}" bash "$SB/harness.sh" 2>&1)
@@ -113,14 +115,14 @@ run() {
 expect_original() {
   local name="$1" warn="$2" refresh="$3"
   if [ "$CODE" -eq 0 ] && echo "$OUT" | grep -q "\[CONFIG\] WARNING: $warn" \
-     && grep -q '^npx_token=orig.runner.tok$' "$SB/npxenv" \
+     && grep -q '^cli_token=orig.runner.tok$' "$SB/clienv" \
      && echo "$OUT" | grep -q 'SHELL_TOKEN=orig.runner.tok' \
      && echo "$OUT" | grep -q "SHELL_REFRESH=$refresh" \
      && echo "$OUT" | grep -q 'Loaded 1 environment variable(s)' \
      && ! echo "$OUT" | grep -q 'EXEC_FAILED_STATE'; then
     pass "$name: warning logged, original token used, config still loaded"
   else
-    fail "$name (code=$CODE)"; echo "$OUT"; cat "$SB/npxenv" 2>/dev/null
+    fail "$name (code=$CODE)"; echo "$OUT"; cat "$SB/clienv" 2>/dev/null
   fi
 }
 
@@ -129,14 +131,14 @@ reset
 printf '{"token":"fresh.pat.tok","expiresIn":3600}' > "$SB/curl1.out"; echo 200 > "$SB/curl1.code"
 run
 if [ "$CODE" -eq 0 ] && echo "$OUT" | grep -q 'Refreshed access token via runner refresh token' \
-   && grep -q '^npx_token=fresh.pat.tok$' "$SB/npxenv" \
+   && grep -q '^cli_token=fresh.pat.tok$' "$SB/clienv" \
    && echo "$OUT" | grep -q 'SHELL_TOKEN=orig.runner.tok' \
    && echo "$OUT" | grep -q 'SHELL_REFRESH=orig.runner.tok' \
    && echo "$OUT" | grep -q 'FRESH_EXPORTED=0' \
    && echo "$OUT" | grep -q 'Loaded 1 environment variable(s)'; then
   pass "success: config-to-env uses the fresh token, app keeps original, OSC_REFRESH_TOKEN set"
 else
-  fail "success (code=$CODE)"; echo "$OUT"; cat "$SB/npxenv" 2>/dev/null
+  fail "success (code=$CODE)"; echo "$OUT"; cat "$SB/clienv" 2>/dev/null
 fi
 [ "$CALLS" -eq 1 ] && pass "success: single request" || fail "success: calls=$CALLS"
 
