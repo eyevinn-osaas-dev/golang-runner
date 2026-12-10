@@ -127,13 +127,13 @@ if [[ -z "${OSC_ENV:-}" && -n "${OSC_MCP_URL:-}" ]]; then
 fi
 
 # BEGIN runner-refresh
-# Exchange the runner refresh token for a fresh 1h PAT used ONLY by
-# config-to-env. The app keeps today's OSC_ACCESS_TOKEN (Stage 2 of
-# python-runner#39 is gated on the REJECT_RUNNER_REFRESH_TOKENS rollout) and
-# additionally receives the original token as OSC_REFRESH_TOKEN.
-# The fresh token is kept in a NON-exported shell variable and never assigned
-# to OSC_ACCESS_TOKEN. The request body goes through a 0600 temp file so the
-# token never appears in curl's argv.
+# Exchange the runner refresh token for a fresh 1h PAT. On success the app
+# receives the fresh PAT as OSC_ACCESS_TOKEN and the original runner token as
+# OSC_REFRESH_TOKEN (Stage 2 of python-runner#39, ADR-0005 step 4); the same
+# fresh PAT authenticates config-to-env. On any failure the app keeps the
+# original OSC_ACCESS_TOKEN. config_access_token stays a NON-exported shell
+# variable. The request body goes through a 0600 temp file so the token never
+# appears in curl's argv.
 config_access_token=""
 if [[ -n "${OSC_ACCESS_TOKEN:-}" && -n "${OSC_ENV:-}" ]]; then
   refresh_http=""
@@ -181,6 +181,7 @@ if [[ -n "${OSC_ACCESS_TOKEN:-}" && -n "${OSC_ENV:-}" ]]; then
     ok)
       echo "[CONFIG] Refreshed access token via runner refresh token"
       export OSC_REFRESH_TOKEN="$OSC_ACCESS_TOKEN"
+      export OSC_ACCESS_TOKEN="$config_access_token"
       ;;
     expired)
       echo "[CONFIG] WARNING: runner refresh token is $refresh_code"

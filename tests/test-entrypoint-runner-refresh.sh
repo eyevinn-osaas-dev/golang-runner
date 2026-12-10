@@ -6,13 +6,13 @@
 # "END runner-refresh") together with the config-load block that consumes it.
 #
 # Both real blocks are extracted and run under `set -e` with stub `curl`,
-# `osc`, `timeout`, `sleep` (and, for the 127 case, `jq`). Contract (Stage 1,
+# `osc`, `timeout`, `sleep` (and, for the 127 case, `jq`). Contract (Stage 2,
 # python-runner#39 / golang-runner#32):
 #   - the exchange POSTs {"token": "<orig>"} as the body, no Authorization
 #     header, and the token never appears in curl's argv
 #   - on 200 with a non-empty .token, config-to-env (osc) runs with the FRESH
-#     token, while the shell/app keeps the ORIGINAL OSC_ACCESS_TOKEN and gains
-#     OSC_REFRESH_TOKEN
+#     token, and the shell/app gets the FRESH PAT as OSC_ACCESS_TOKEN and the
+#     ORIGINAL token as OSC_REFRESH_TOKEN (Stage 2)
 #   - every failure (401, 5xx, timeout, empty/unparsable body, jq exiting 127)
 #     logs a [CONFIG] WARNING and config-to-env runs with the original token
 
@@ -132,11 +132,11 @@ printf '{"token":"fresh.pat.tok","expiresIn":3600}' > "$SB/curl1.out"; echo 200 
 run
 if [ "$CODE" -eq 0 ] && echo "$OUT" | grep -q 'Refreshed access token via runner refresh token' \
    && grep -q '^cli_token=fresh.pat.tok$' "$SB/clienv" \
-   && echo "$OUT" | grep -q 'SHELL_TOKEN=orig.runner.tok' \
+   && echo "$OUT" | grep -q 'SHELL_TOKEN=fresh.pat.tok' \
    && echo "$OUT" | grep -q 'SHELL_REFRESH=orig.runner.tok' \
    && echo "$OUT" | grep -q 'FRESH_EXPORTED=0' \
    && echo "$OUT" | grep -q 'Loaded 1 environment variable(s)'; then
-  pass "success: config-to-env uses the fresh token, app keeps original, OSC_REFRESH_TOKEN set"
+  pass "success: config-to-env uses the fresh token, app gets the fresh PAT, OSC_REFRESH_TOKEN is the original"
 else
   fail "success (code=$CODE)"; echo "$OUT"; cat "$SB/clienv" 2>/dev/null
 fi
@@ -210,11 +210,12 @@ else
   pass "fresh token not printed"
 fi
 
-# 10. entrypoint never assigns OSC_ACCESS_TOKEN= inside the refresh block (Stage 2 swap)
-if awk '/^# BEGIN runner-refresh/,/^# END runner-refresh/' "$ENTRYPOINT" | grep -Eq '^[[:space:]]*(export )?OSC_ACCESS_TOKEN='; then
-  fail "refresh block assigns OSC_ACCESS_TOKEN (Stage 2 not allowed)"
+# 10. exactly one OSC_ACCESS_TOKEN export, inside the refresh block (Stage 2 swap)
+swap_count=$(awk '/^# BEGIN runner-refresh/,/^# END runner-refresh/' "$ENTRYPOINT" | grep -Ec '^[[:space:]]*export OSC_ACCESS_TOKEN=')
+if [ "$swap_count" -eq 1 ]; then
+  pass "refresh block contains exactly one export OSC_ACCESS_TOKEN="
 else
-  pass "refresh block does not assign OSC_ACCESS_TOKEN"
+  fail "refresh block has $swap_count export OSC_ACCESS_TOKEN= lines (expected 1)"
 fi
 
 rm -rf "$SB"
